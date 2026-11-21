@@ -22,6 +22,7 @@ compare_lora.py ──> lora_comparison/         (same prompts, LoRA off vs on)
 generate_eval.py + .slurm ──> eval_gen/<genre>/   (Hawk GPU: LoRA off vs on, every held-out clip)
 eval_features.py + .slurm ──> eval_feats/<set>/<genre>/ (Hawk GPU: CLAP, AST, spectra per clip)
 eval_metrics.py ──> eval_results/ (CPU: KAD/FAD, CLAP score, genre tags, paired CIs)
+eval_plots.py ──> eval_plots/ (PNG figures for the slides)
 website/website.py ──> http://127.0.0.1:8000  (web demo: base vs LoRA, same seed)
 hawk_container.sh ──> runs Stable Audio steps in the Hawk container
 ```
@@ -42,6 +43,7 @@ hawk_container.sh ──> runs Stable Audio steps in the Hawk container
 | `generate_eval.py` + `.slurm` | Generate LoRA off/on clips for every held-out clip | Hawk GPU |
 | `eval_features.py` + `.slurm` | Extract CLAP/AST/spectrum features per held-out and generated clip | Hawk GPU |
 | `eval_metrics.py` | Compute KAD/FAD, CLAP score and genre-tag metrics from the features | Hawk CPU |
+| `eval_plots.py` | Plot `eval_results/` + manifests as PNG figures | Mac or cluster |
 | `stable_audio_test.py` | One-off text-to-music test | Mac |
 | `website/website.py` | Web demo: prompt in, WAV out; base model and LoRA side by side | Mac or cluster GPU |
 
@@ -389,6 +391,37 @@ Options: `--genres`, `--sets`, `--reference` (`heldout_clips`), `--feats` (`eval
 `--splits` (`genre_splits`), `--out` (`eval_results`), `--boot` (1000), `--perm` (10000),
 `--seed` (0).
 
+### `eval_plots.py`
+
+Plots the frozen `eval_results/` tables as PNGs for the slides — it recomputes nothing; every
+number comes from the CSVs/NPZ (the only derived values are the plotted percentages, medians and
+row-normalised confusion cells). It also reads the `<set>/<genre>/manifest.csv` files for the
+generation-speed figure: `--manifests` is the folder holding them (`.` = repo root on Hawk;
+`eval_results_hawk/manifests` locally after copying them over).
+
+Local, with the results copied from Hawk:
+
+```bash
+stable-audio-3/.venv310-clean/bin/python eval_plots.py \
+    --results eval_results_hawk --manifests eval_results_hawk/manifests --out eval_plots
+```
+
+On Hawk, from the repo root (matplotlib 3.10.8 is already in the container env):
+
+```bash
+./hawk_container.sh python eval_plots.py    # eval_results/ + repo-root manifests → eval_plots/
+```
+
+Figures written to `--out` (dpi 200): `1_kad_8steps` (KAD bars at the deployed 8 steps, CLAP and
+AST), `2_kad_vs_steps` (KAD vs steps per genre and embedding, with the real floor and the
+base-checkpoint run), `3_clipping_vs_steps` (share of clips with >1% of samples clipped),
+`4_speed_vs_steps` (median seconds per 30 s clip, pooled over genres), `5_per_clip_metrics`
+(AST P(target genre), CLAP zero-shot P(target genre), CLAP score), `6_spectrum` (long-term
+average spectra), `7_confusion_ast` and `7b_confusion_clap` (4-genre confusion matrices,
+row-normalised to %), `8_cross_genre_kad` (KAD of each genre's clips vs every reference genre).
+
+Options: `--results` (`eval_results`), `--manifests` (`.`), `--out` (`eval_plots`).
+
 ### `stable_audio_test.py`
 
 Generates 30 s with `small-music` from the prompt written in the script and saves `neo_soul.wav`.
@@ -452,6 +485,7 @@ the Seed box to generate the same track again.
 | `lora_comparison/`, `eval_gen*/`, `*.wav` | Generated audio | yes |
 | `eval_feats/` | `eval_features.py` feature `.npz`s | yes |
 | `eval_results/` | `eval_metrics.py` metric tables | no |
+| `eval_plots/` | `eval_plots.py` PNG figures | no |
 | `slurm-*.out` | SLURM job logs | yes |
 | `stable-audio-3/` | Stable Audio 3 code | git submodule |
 

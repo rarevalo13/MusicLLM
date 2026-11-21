@@ -50,6 +50,7 @@ foundation model locally.
 | `generate_eval.py` + `.slurm` | Main eval set: for every `heldout_clips/<genre>/` clip, one base + one LoRA clip from its caption, same seed → `eval_gen/<genre>/{base,lora}/` + `manifest.csv`; chunk-round order, resumable. On Hawk `sbatch generate_eval.slurm <genre>` | Cluster GPU |
 | `eval_features.py` + `.slurm` | Per-clip eval features for one genre: held-out clips (`real`) + every generated set → CLAP/AST embeddings and scores, AudioSet tag probs, LTAS, level stats → `eval_feats/<set>/<genre>/*.npz`; skips unfinished sets, keeps existing files (`--force` redoes) | Cluster GPU |
 | `eval_metrics.py` | Metrics from `eval_feats/` + `genre_splits/<genre>/heldout.csv`: KAD/FAD with artist-fold real floor, paired CLAP/AST/zero-shot/KL metrics with bootstrap CIs → `eval_results/` | Cluster CPU |
+| `eval_plots.py` | Slide figures (PNG, recomputes nothing) from `eval_results/` + `<set>/<genre>/manifest.csv`: KAD bars and vs steps, clipping, generation speed, per-clip metrics, LTAS, genre confusion, cross-genre KAD → `eval_plots/` | Mac or cluster |
 | `stable_audio_test.py` | One-off text-to-audio test with `small-music` | Mac |
 | `website/website.py` + `static/index.html` | Tyler's Flask web demo on `small-music`: prompt → WAV; `--lora NAME=PATH` (repeatable) adds a base/LoRA selector and same-seed side-by-side compare; seed box; serves `127.0.0.1:8000` (`--host`, `--port`) | Mac or cluster GPU |
 
@@ -114,6 +115,24 @@ every caption to ~the same embedding — so `eval_features.py` uses
 `laion/larger_clap_music_and_speech` and stops if the four genre-name text embeddings come out
 near-identical. Caveat for the writeup: Stable Audio 3's post-training used a CLAP loss, so
 CLAP-based metrics may favour the base model.
+
+**Nov 20: evaluation run on Hawk.** All 24 `generate_eval` jobs finished (one base + one LoRA clip per
+held-out clip: rock 1,126, hip hop 1,139, classical 1,050, house 1,133; 44 GB per set). Mean s per
+30 s clip, base/LoRA: 4 steps 0.32/0.52, 8 steps 0.58/0.97, 16 1.1/1.85, 32 2.1/3.65, 50 3.2/5.5;
+`small-music-base` 50 steps CFG 7: 3.45/5.8; peak VRAM 2.1 GB throughout. `eval_features.slurm`
+(4 jobs on one GPU node, ~1 h each) needed two fixes (`59ee3b1`: per-process temp names; worker
+outputs as numpy, since shared-memory tensors exhausted file descriptors); `eval_metrics.py` took
+1m40s on `short`. Results: Hawk `eval_results/`, Mac `eval_results_hawk/` (untracked). At 8 steps
+KAD×100 LoRA − base [95% CI], CLAP / AST embedding: rock −3.0 [−4.0, −2.1] / −3.1, hip hop +2.8
+[+2.0, +3.7] / +3.2 (worse), classical −0.1 / +0.2 (n.s.), house −4.3 [−5.2, −3.3] / −2.4; real
+floors 0.6–2.6 (CLAP) vs base 33–46, so the LoRA closes 9–10% of the CLAP gap (AST: rock 41%, house
+20%). LoRA clips clip: share with >1% samples clipped at 4/8/16 steps — rock 0.5/11/51%, hip hop
+0.7/17/76%, house 1.3/20/80%, classical 0/0.3/6.5% (base ≤0.3%); at 32–50 steps 25–100% and KAD
+collapses. The base model's CLAP score is above real music's (0.50–0.54 vs 0.33–0.45); the LoRA
+lowers it toward real. The LoRA lowers the share of energy above 16 kHz somewhat (e.g. house
+−31 → −39 dB vs real −50 dB), but the spectra (`eval_plots/6_spectrum.png`) show it doesn't
+reproduce the real clips' MP3 cliff at 16 kHz; CLAP (14 kHz max) and AST (16 kHz input) don't
+see that band anyway. The LoRA adds 3–5 dB below 100 Hz in rock, hip hop and house.
 
 ## Environments
 
