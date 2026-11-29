@@ -15,7 +15,7 @@
 #
 # Usage:  sbatch train_lora.slurm rock
 #         sbatch train_lora.slurm hiphop --steps 8000      # extra args override defaults
-# Smoke:  sbatch -p gpu-short -t 30 train_lora.slurm rock --encoded_dir ~/MusicLLM_tests/latents200_gpu --steps 200 --checkpoint_every 200 --save_dir ../runs/smoke
+# Smoke:  sbatch -p gpu-short -t 30 train_lora.slurm rock --steps 200 --checkpoint_every 200 --save_dir ../runs/smoke
 # Resume: --lora_checkpoint ../runs/<genre>/<file>.ckpt --steps <remaining> --save_dir ../runs/<genre>_resume
 #         (the step count restarts at 0 in the new run)
 # Submit from the repo root on Hawk.

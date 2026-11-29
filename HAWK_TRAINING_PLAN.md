@@ -1,28 +1,32 @@
-# Training the rock and hip hop LoRAs on Hawk
+# Training and evaluating the genre LoRAs on Hawk
 
-This is the step-by-step for training one LoRA per genre on Hawk, from 3,000 JamendoMaxCaps tracks
-each, plus the one-time Hugging Face setup. Everything runs on the cluster: no Colab, Google Drive
-or external SSD needed. Run every command on Hawk from `~/MusicLLM` unless a step says otherwise.
+This is the step-by-step for the full Hawk run — rock + hip hop went through it first (Nov 18),
+then classical + house through the same steps (Nov 19), and the evaluation ran Nov 20. It is also
+the way to reproduce the run: one LoRA per genre on ~3,000 JamendoMaxCaps tracks each, plus the
+one-time Hugging Face setup. Everything runs on the cluster.
+Run every command on Hawk from `~/MusicLLM` unless a step says otherwise.
 
 ## At a glance
 
 | Step | What | Runs on | Time |
 |---|---|---|---|
-| 0 | One-time setup: update the code, Hugging Face login, finish the Python environment | login node | ~15 min |
-| 1 | Training smoke test (proves training works, measures its speed) | `gpu-short` | ~10 min |
-| 2 | Download 3,300 tracks per genre | CPU job (`day-long`) | hours (network-bound) |
-| 3 | Set aside 300 tracks per genre for evaluation | login node | seconds |
-| 4 | Cut 30 s clips and encode them, one job per genre | 2 GPU jobs (`gpu-day-long`) | ~1–2 h each |
-| 5 | Train the two LoRAs, one job per genre | 2 GPU jobs (`gpu-day-long`) | from step 1's speed |
-| 6 | Listen to base vs LoRA, copy the results to your Mac | `gpu-short` + Mac | ~15 min |
-| 8 | Generate the evaluation set (base vs LoRA on every held-out clip) | 4 GPU jobs (`gpu-day-long`) | smoke-test seconds per clip × ~2,200 per genre |
-| 9 | Compute the evaluation metrics (features per genre, then metrics) | 4 GPU jobs (`gpu-day-long`) + 1 CPU job (`short`) | features: not timed yet (see the logs); metrics: minutes |
+| 0 | One-time setup: get the code, Hugging Face login, finish the Python environment, check the GPU | login node | ~15 min |
+| 1 | Download 3,300 tracks per genre (two runs) | CPU job (`day-long`) | 53 min for rock + hip hop |
+| 2 | Set aside ~300 tracks per genre for evaluation | login node | seconds |
+| 3 | Cut 30 s clips and encode them, one job per genre | 4 GPU jobs (`gpu-day-long`) | ~1 h per genre |
+| 4.1 | Training smoke test | `gpu-short` | 2 min 53 s |
+| 4.2 | Train the four LoRAs, one job per genre | 4 GPU jobs (`gpu-day-long`) | ~58 min per genre |
+| 5 | Listen to base vs LoRA, copy the results to your laptop | `gpu-short` + laptop | under a minute per genre |
+| 6 | Generate the evaluation set (base vs LoRA on every held-out clip) | 24 GPU jobs (`gpu-day-long`) | — |
+| 7 | Compute the evaluation metrics (features per genre, then metrics) | 4 GPU jobs (`gpu-day-long`) + 1 CPU job (`short`) | ~1 h per genre; metrics 1 min 40 s |
+| 8 | Plot the results | login node or laptop | — |
 
-Steps 1 and 2 can run at the same time; in steps 4 and 5 the rock and hip hop jobs run side by side.
+The four genres' jobs in steps 3–7 run side by side (one GPU each).
 
-**Disk use in your Hawk home:** MP3s ~17 GB, held-out clips ~12 GB, latents ~7.5 GB, checkpoints
-~0.5 GB. The training clips (~60 GB per genre) only exist temporarily during step 4, normally on
-the GPU node's local disk.
+**Disk use in your Hawk home (rock + hip hop; the second download adds classical + house on
+top):** MP3s 16 GB, held-out clips ~12 GB, latents ~7.5 GB, checkpoints ~0.5 GB. The training
+clips (~60 GB per genre) only exist temporarily during step 3, normally on the GPU node's local
+disk; each evaluation set in step 6 (`eval_gen*/`) takes ~44 GB.
 
 **Why it's set up this way**
 
@@ -30,9 +34,11 @@ the GPU node's local disk.
   that uses Stable Audio therefore runs inside an Ubuntu 22.04 container through
   `./hawk_container.sh`. The container (`containers/ubuntu-22.04/`) and its Python environment
   (`stable-audio-3/.venv/`) already exist in your Hawk home; neither is in git.
-- The download runs in your conda env `musicllm`, which already worked for the 10-track smoke test.
+- The download runs in the conda env `musicllm` (Python 3.10 with huggingface_hub, pandas and
+  pyarrow; no torch). To create it: `conda create -n musicllm python=3.10`, then
+  `conda activate musicllm && pip install huggingface_hub pandas pyarrow`.
 - **Held-out tracks:** 300 tracks per genre, from whole artists, are never trained on. They are the
-  real-music reference for the FAD evaluation. That's why the download asks for 3,300 per genre: about
+  real-music reference for the evaluation. That's why the download asks for 3,300 per genre: about
   3,000 are left for training.
 
 ## Step 0: one-time setup
@@ -46,27 +52,32 @@ cd ~/MusicLLM
 
 If `ssh hawk` hangs or times out, check your VPN or campus network connection first.
 
-### 0.2 Update the code
+### 0.2 Get the code
+
+First time:
 
 ```bash
-git stash          # sets aside your local edit to download_genres.slurm; the new version includes it
-git pull
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/rarevalo13/MusicLLM.git ~/MusicLLM
+cd ~/MusicLLM
 ```
 
-The new `download_genres.slurm` activates the conda env `musicllm` itself, so the stashed edit is no
-longer needed. Once step 2 runs, you can delete it with `git stash drop`.
+Later updates:
+
+```bash
+git pull && git submodule update --init --recursive
+```
 
 ### 0.3 Hugging Face
 
 Training needs your Hugging Face account. The base model it trains on, `small-music-base`, loads its
-text encoder from the gated `stabilityai/stable-audio-3-small-music` repository, and the comparison
-in step 6 uses `small-music` itself. The SAME-S encoder (step 4) and the dataset aren't gated.
+text encoder from the gated `stabilityai/stable-audio-3-small-music` repository, and the comparisons
+in step 5 and the evaluation generation in step 6 use `small-music` itself. The SAME-S encoder
+(step 3) and the dataset aren't gated.
 
 1. **Check that your account has access.** Log in at huggingface.co and open
    https://huggingface.co/stabilityai/stable-audio-3-small-music. If it says you have been granted
-   access, you're done; `small-music` already runs on your Mac, so this is probably the case.
-   Otherwise accept the Stability AI Community License form on that page (approval is automatic).
+   access, you're done. Otherwise accept the Stability AI Community License form on that page
+   (approval is automatic).
 2. **Create a token.** Go to https://huggingface.co/settings/tokens, choose "Create new token", type
    **Read**, and name it, say, `hawk`. Copy the `hf_...` string. Don't paste it into any file,
    notebook or chat.
@@ -93,7 +104,8 @@ The token is saved in `~/.cache/huggingface/token` on Hawk, and every command ru
 ```
 
 - `pandas` and `pyarrow`: `prepare_lora_data.py` needs them to read the track metadata.
-- `matplotlib` and `wandb`: `train_lora.py` imports them, although the project doesn't list them.
+- `matplotlib` and `wandb`: `train_lora.py` imports them, although Stable Audio 3's own dependencies
+  don't include them (the project's `requirements.txt` does).
 - If they are already installed, the command just reports that and changes nothing.
 - Don't run `uv sync` in `stable-audio-3/` from now on: it removes packages that aren't in its lock
   file. If you ever do, run this command again.
@@ -107,50 +119,38 @@ srun -p gpu-short --gres=gpu:1 -c 2 --mem=8G -t 10 ./hawk_container.sh \
 
 Expected output: `2.7.1+cu126 True NVIDIA A100-PCIE-40GB`.
 
-## Step 1: training smoke test
+## Step 1: download 3,300 tracks per genre
 
-Before spending hours on data, check that training works on Hawk. This uses 200 clips that are
-already encoded in `~/MusicLLM_tests/latents200_gpu`:
+The download reads the track tags from `jamendo_metadata.parquet` in `~/MusicLLM`. Make it once
+with `./hawk_container.sh python explore_genres.py` (it downloads ~6 GB of metadata into the
+Hugging Face cache), or copy it over from a laptop that ran `python explore_genres.py`.
 
-```bash
-sbatch -p gpu-short -t 30 train_lora.slurm rock --encoded_dir ~/MusicLLM_tests/latents200_gpu \
-    --steps 200 --checkpoint_every 200 --save_dir ../runs/smoke
-squeue -u $USER                  # repeat until the job is gone
-ls runs/smoke                    # expect epoch=...-step=200.ckpt (about 41 MB)
-```
-
-- The first run also downloads the text encoder, once.
-- `sbatch` prints the job ID. Its log is `slurm-train-lora-<jobid>.out`; the end of the log shows
-  any error.
-- **Write down the training speed** that this command prints:
-  ```bash
-  tr '\r' '\n' < slurm-train-lora-<jobid>.out | grep -oE '[0-9.]+(it/s|s/it)' | tail -1
-  ```
-  Step 5 runs 6,000 steps, so its duration in hours is 6000 ÷ (it/s) ÷ 3600; if the speed is shown
-  in s/it, it's 6000 × (s/it) ÷ 3600. For example, 1.0 it/s means about 1.7 hours.
-
-## Step 2: download 3,300 tracks per genre
+Rock and hip hop first, then classical and house with the same command plus the two new genres:
 
 ```bash
-sbatch download_genres.slurm             # rock + hip hop, 3,300 each, into genre_tracks/
+sbatch download_genres.slurm                                        # rock + hip hop, 3,300 each -> genre_tracks/
+sbatch download_genres.slurm --genres rock hiphop classical house   # adds classical + house
 tail -f slurm-download-genres-<jobid>.out    # Ctrl-C stops watching, not the job
 ```
 
 - Each log line is one dataset file: tracks kept, progress per genre, and GB downloaded so far.
   To check progress from the files themselves (works even if the log lags):
-  `wc -l < genre_tracks/done_shards.txt; ls genre_tracks/rock | wc -l; ls genre_tracks/hiphop | wc -l`
-- **Expected,** from a simulation of the script on the dataset's metadata: about 640–700 of the
-  2,272 dataset files are scanned, so about 300–330 GB passes through the node's local disk, of which
-  ~17 GB of MP3s are kept (rock ~9 GB, hip hop ~7.5 GB). Hip hop fills up last.
+  `wc -l < genre_tracks/done_shards.txt; for g in rock hiphop classical house; do echo "$g: $(ls genre_tracks/$g | wc -l)"; done`
+- **What actually happened (rock + hip hop, Nov 18):** 733 of the 2,272 dataset shards passed
+  through the node's disk — 344.4 GB in 52 min 50 s (~109 MB/s) — giving 3,300 rock (1,125 artists) + 3,300 hip hop (872 artists), 16 GB of MP3s.
+  Hip hop filled last.
+- For the second run: genres whose quota is already met are skipped, the manifest prevents
+  duplicates, and the four-way genre exclusivity keeps rock/hip hop-tagged tracks out; house
+  fills last.
 - **If the job stops** (the 1-day time limit, a node failure), submit the same command again: it
   picks up where it left off.
-- **Done** when the log ends with `Done:` and `rock: 3300/3300` and `hiphop: 3300/3300`. Check:
+- **Done** when the log ends with `Done:` and every genre shows `3300/3300`. Check:
   ```bash
-  ls genre_tracks/rock | wc -l; ls genre_tracks/hiphop | wc -l      # 3300 each
+  for g in rock hiphop classical house; do echo "$g: $(ls genre_tracks/$g | wc -l)"; done   # 3300 each
   du -sh genre_tracks
   ```
 
-## Step 3: set aside 300 tracks per genre for evaluation
+## Step 2: set aside tracks per genre for evaluation
 
 ```bash
 ./hawk_container.sh python split_holdout.py --tracks genre_tracks --per-genre 300
@@ -158,17 +158,19 @@ tail -f slurm-download-genres-<jobid>.out    # Ctrl-C stops watching, not the jo
 
 - It picks whole artists at random (fixed seed) until each genre has at least 300 held-out tracks,
   so no artist appears in both sets. It prints the training and held-out counts per genre.
+- The actual split: rock 2,995 train / 305 held out, hip hop 2,994 / 306. Rock and hip hop went
+  through this on Nov 18, before classical and house were downloaded; running it again after the
+  second download keeps their split and creates classical's and house's.
 - It creates `genre_splits/<genre>/train/` and `genre_splits/<genre>/heldout/` as folders of links
   to the MP3s in `genre_tracks/`; nothing is moved or copied. `train.csv` and `heldout.csv` list the
   tracks.
-- Run it once, before step 4. Running it again keeps the same held-out artists. Don't change the
-  split afterwards: the evaluation only means something if the held-out tracks were never trained on.
+- Run it once, before step 3. Don't change the split afterwards: the evaluation only means
+  something if the held-out tracks were never trained on.
 
-## Step 4: cut clips and encode them
+## Step 3: cut clips and encode them
 
 ```bash
-sbatch make_latents.slurm rock
-sbatch make_latents.slurm hiphop
+for g in rock hiphop classical house; do sbatch make_latents.slurm $g; done
 ```
 
 Each job:
@@ -180,10 +182,12 @@ Each job:
    one `.json` per clip, plus `silence.npy`), which is what training reads;
 4. checks that every clip was encoded, then deletes the temporary clips.
 
-- **Expected:** about 11,000 clips per genre. Encoding took 0.27 s per clip on an A100 in testing,
-  about 50 minutes per genre; cutting comes on top of that.
+- **What it did:** about 1 h per genre — cutting ~0.4–0.5 s per track, encoding ~0.22 s per clip.
+  Rock produced 11,236 training + 1,126 held-out clips; hip hop 10,836 + 1,139. On the GPU node
+  `/tmp` had <100 GB free, so the temporary clips went to `~/MusicLLM` instead (the script's
+  fallback) and were deleted afterwards.
 - **Done** when the log (`slurm-make-latents-<jobid>.out`) ends with a line like
-  `rock: 11100 clips -> 11100 latents in rock_latents/`. Check:
+  `rock: 11236 clips -> 11236 latents in rock_latents/`. Check:
   ```bash
   du -sh rock_latents hiphop_latents                 # about 3.7 GB each
   grep -o '"prompt": "[^"]*"' rock_latents/0000000000.json   # the first clip's caption
@@ -191,23 +195,47 @@ Each job:
 - **If a job fails,** it won't overwrite existing latents. Delete only that genre's latents, e.g.
   `rm -rf rock_latents`, and submit it again.
 
-## Step 5: train
+## Step 4: train
+
+### 4.1 Smoke test
+
+Before the full runs, check that training works on Hawk and measure its speed. This trains on the
+rock latents from step 3:
 
 ```bash
-sbatch train_lora.slurm rock
-sbatch train_lora.slurm hiphop
+sbatch -p gpu-short -t 30 train_lora.slurm rock --steps 200 --checkpoint_every 200 --save_dir ../runs/smoke
+squeue -u $USER                  # repeat until the job is gone
+ls runs/smoke                    # expect epoch=...-step=200.ckpt (about 43 MB, LoRA weights only)
+```
+
+- The first run also downloads the text encoder, once.
+- `sbatch` prints the job ID. Its log is `slurm-train-lora-<jobid>.out`; the end of the log shows
+  any error. (On Nov 18 it took 2 min 53 s.)
+- **Write down the training speed** that this command prints:
+  ```bash
+  tr '\r' '\n' < slurm-train-lora-<jobid>.out | grep -oE '[0-9.]+(it/s|s/it)' | tail -1
+  ```
+  Step 4.2 runs 6,000 steps, so its duration in hours is 6000 ÷ (it/s) ÷ 3600; if the speed is shown
+  in s/it, it's 6000 × (s/it) ÷ 3600. For example, 1.0 it/s means about 1.7 hours.
+
+### 4.2 Full runs
+
+```bash
+for g in rock hiphop classical house; do sbatch train_lora.slurm $g; done
 ```
 
 **Settings** (the defaults in `train_lora.slurm`): base model `small-music-base`, rank 16,
 `dora-rows`, `--exclude seconds_total`, 30 s clips, batch size 4, 6,000 steps (about two passes over
-~11,000 clips), a checkpoint every 1,000 steps. These match the Colab smoke test, apart from the
-batch size and number of steps.
+~11,000 clips), a checkpoint every 1,000 steps.
+
+**What it did:** about 1.75 it/s (7 clips/s), ~58 min per genre; 10.7M trainable of 578M
+parameters. The final checkpoint is `runs/<genre>/epoch=2-step=6000.ckpt` (43 MB).
 
 **Watching it:**
 - `ls runs/rock` shows a new checkpoint every 1,000 steps, named like `epoch=2-step=6000.ckpt`
-  (about 41 MB each, LoRA weights only).
+  (43 MB each, LoRA weights only).
 - The loss for every step is in `runs/rock/lightning_logs/version_0/metrics.csv`.
-- The time it takes follows from the speed you measured in step 1.
+- The time it takes follows from the speed you measured in step 4.1.
 
 **If a job stops early,** continue from its last checkpoint for the remaining steps. The step counter
 restarts at 0 and the optimizer starts fresh, so use a new folder:
@@ -220,51 +248,41 @@ sbatch train_lora.slurm rock --lora_checkpoint ../runs/rock/epoch=1-step=4000.ck
 `--rank 32 --save_dir ../runs/rock_r32`. Use a new `--save_dir` for every run so checkpoints don't
 mix. A run longer than a day needs `sbatch -p gpu-week-long -t 3-00:00:00 train_lora.slurm ...`.
 
-## Step 6: listen and compare
+## Step 5: listen and copy to the laptop
 
-**On Hawk,** generate three prompts per genre with the LoRA off and on, using the same seed (a few
-minutes each). Use `ls runs/rock` for the exact checkpoint name:
+**On Hawk,** generate three prompts per genre with the LoRA off and on, using the same seed (under
+a minute per genre). Use `ls runs/rock` for the exact checkpoint name:
 
 ```bash
-srun -p gpu-short --gres=gpu:1 -c 4 --mem=16G -t 30 ./hawk_container.sh python compare_lora.py \
-    --genre rock --lora runs/rock/epoch=2-step=6000.ckpt --out lora_comparison/rock
-srun -p gpu-short --gres=gpu:1 -c 4 --mem=16G -t 30 ./hawk_container.sh python compare_lora.py \
-    --genre hiphop --lora runs/hiphop/epoch=2-step=6000.ckpt --out lora_comparison/hiphop
+for g in rock hiphop classical house; do
+    srun -p gpu-short --gres=gpu:1 -c 4 --mem=16G -t 30 ./hawk_container.sh python compare_lora.py \
+        --genre $g --lora runs/$g/epoch=2-step=6000.ckpt --out lora_comparison/$g
+done
 ```
 
 Each writes `prompt0_base.wav`, `prompt0_lora.wav` and so on.
 
-**On your Mac,** copy the comparisons and checkpoints, then try both LoRAs in the web demo:
+**On your laptop,** from the repo folder, copy the comparisons and all four checkpoints, then try
+the LoRAs in the web demo:
 
 ```bash
-cd ~/Developer/pythonprojects/MusicLLM
+cd <your MusicLLM checkout>
 mkdir -p checkpoints
 scp -r hawk:MusicLLM/lora_comparison ./lora_comparison_hawk
-scp "hawk:MusicLLM/runs/rock/epoch=2-step=6000.ckpt" checkpoints/rock.ckpt
-scp "hawk:MusicLLM/runs/hiphop/epoch=2-step=6000.ckpt" checkpoints/hiphop.ckpt
-source stable-audio-3/.venv310-clean/bin/activate
-python website/website.py --lora rock=checkpoints/rock.ckpt --lora hiphop=checkpoints/hiphop.ckpt
+for g in rock hiphop classical house; do
+    scp "hawk:MusicLLM/runs/$g/epoch=2-step=6000.ckpt" "checkpoints/$g.ckpt"
+done
+source .venv/bin/activate          # the venv from the README's Setup section
+python website/website.py --lora rock=checkpoints/rock.ckpt --lora hiphop=checkpoints/hiphop.ckpt \
+    --lora classical=checkpoints/classical.ckpt --lora house=checkpoints/house.ckpt
 ```
 
 Then open http://127.0.0.1:8000. Checkpoints and WAV files are ignored by git.
 
-## Step 7: clean up (optional)
-
-- `rm -rf ~/MusicLLM_tests` removes the test files from the cluster setup (~0.1 GB). Do it after
-  step 1, which uses them.
-- Keep `genre_tracks/`, `genre_splits/`, `heldout_clips/`, the `*_latents/` folders and `runs/`
-  until the project is graded: the evaluation and any retraining need them.
-- `make_latents.slurm` deletes its own temporary clips. If a job was killed, remove any leftover
-  `<genre>_clips_<jobid>/` folder from the repo.
-
-## Step 8: generate the evaluation set
+## Step 6: generate the evaluation set
 
 This makes the main evaluation set: for every held-out clip in `heldout_clips/<genre>/`, one
 clip with the LoRA off and one with it on, from the clip's own caption with the same seed.
-
-```bash
-git pull     # picks up generate_eval.py + generate_eval.slurm
-```
 
 **Smoke test first** (a few minutes on `gpu-short`):
 
@@ -276,31 +294,36 @@ When it finishes, check the log (`slurm-generate-eval-<jobid>.out`): the per-cli
 seconds each generation took, and `eval_gen_smoke/rock/` should hold `manifest.csv` (8 rows) and 4
 WAVs in each of `base/` and `lora/`. Then delete it: `rm -rf eval_gen_smoke`.
 
-**Full run** — one job per genre, all four side by side:
+**Full run** — the deployed setting plus the step sweep and the base-checkpoint run, one job per
+genre per set, all side by side:
 
 ```bash
-for g in rock hiphop classical house; do sbatch generate_eval.slurm $g; done
+for g in rock hiphop classical house; do
+    sbatch generate_eval.slurm $g                                              # eval_gen: small-music, 8 steps
+    for s in 4 16 32 50; do sbatch generate_eval.slurm $g --steps $s --out eval_gen_steps$s; done
+    sbatch generate_eval.slurm $g --model small-music-base --steps 50 --cfg-scale 7 --out eval_gen_base50
+done
 ```
 
-Each job uses that genre's `runs/<genre>/*-step=6000.ckpt` automatically. **Watching it:**
+Each job uses that genre's `runs/<genre>/*-step=6000.ckpt` automatically (set `LORA=<path>` to
+override); `eval_gen_base50` applies it to `small-music-base` instead of `small-music`. **Watching it:**
 `tail -f slurm-generate-eval-<jobid>.out` shows one line per clip, and
 `ls eval_gen/rock/lora | wc -l` vs `ls heldout_clips/rock/*.wav | wc -l` shows the progress
 (numbers should match when done). **If a job stops,** submit the same command again: existing
 WAVs are skipped and it picks up where it left off. **Done** when the log ends with
 `complete: every held-out clip has both files`.
 
-**Expected:** about 1,100 clips per genre per condition at ~5.3 MB each — ~12 GB per genre,
-~48 GB total. Time per genre ≈ (smoke-test seconds per clip) × ~2,200 generations; the first
-smoke test (Nov 19, A100) measured 0.56 s per base clip and 0.92 s per LoRA clip, so about 30
-minutes of generation per genre. Leave the WAVs on Hawk; the evaluation runs there too.
+**What it produced (Nov 20):** held-out clips rock 1,126, hip hop 1,139, classical 1,050, house
+1,133 — 4,448 matched base/LoRA pairs; 44 GB per set. Mean seconds per 30 s clip, base/LoRA: 4
+steps 0.32/0.52, 8 steps 0.58/0.97, 16 1.1/1.85, 32 2.1/3.65, 50 3.2/5.5; `small-music-base` 50
+steps CFG 7: 3.45/5.8. Peak VRAM 2.1 GB. Leave the WAVs on Hawk; the evaluation runs there too.
 
-## Step 9: compute the evaluation metrics
+## Step 7: compute the evaluation metrics
 
 Two stages: extract per-clip features on a GPU (one job per genre), then compute the metrics on a
 CPU node.
 
 ```bash
-git pull     # picks up eval_features.py/.slurm and eval_metrics.py
 for g in rock hiphop classical house; do sbatch eval_features.slurm $g; done
 ```
 
@@ -310,8 +333,9 @@ AST embeddings and scores, AudioSet tag probabilities, spectra and level stats p
 that's still generating is skipped with a warning; resubmit the same command once the
 generate-eval jobs are done (existing feature files are kept, so it only does what's missing).
 Log: `slurm-eval-features-<jobid>.out`. The first run downloads the CLAP and AST weights once.
+Each job took about an hour; the four ran on one GPU node.
 
-Then the metrics, a few minutes on a CPU node:
+Then the metrics — 1 min 40 s on a CPU node:
 
 ```bash
 srun -p short -c 4 --mem=16G -t 60 ./hawk_container.sh python eval_metrics.py
@@ -320,16 +344,44 @@ srun -p short -c 4 --mem=16G -t 60 ./hawk_container.sh python eval_metrics.py
 It writes `eval_results/` (`per_clip.csv`, `paired.csv`, `distribution.csv`, `cross_genre.csv`,
 `confusion.csv`, `ltas.npz`, `ltas_summary.csv`, `folds.csv`) and prints a summary: KAD of the
 real floor, base and LoRA against the held-out clips with the share of the base-to-real gap the
-LoRA closes, plus paired per-clip metrics with confidence intervals. Copy it to the Mac (small):
+LoRA closes, plus paired per-clip metrics with confidence intervals. Copy it to the Mac (small),
+plus the manifests `eval_plots.py` needs in step 8:
 
 ```bash
-scp -r hawk:MusicLLM/eval_results ./eval_results_hawk   # run on the Mac
+# on the Mac:
+scp -r hawk:MusicLLM/eval_results ./eval_results_hawk
+for s in eval_gen eval_gen_steps4 eval_gen_steps16 eval_gen_steps32 eval_gen_steps50 eval_gen_base50; do
+    for g in rock hiphop classical house; do
+        mkdir -p "eval_results_hawk/manifests/$s/$g"
+        scp -q "hawk:MusicLLM/$s/$g/manifest.csv" "eval_results_hawk/manifests/$s/$g/manifest.csv"
+    done
+done
 ```
 
-## After training
+## Step 8: plots
 
-Not part of this plan: plots of the step 9 `eval_results/`, the blind A/B listening test, and the
-ablations (rank 8/32, smaller training sets).
+```bash
+# on Hawk, from the repo root:
+./hawk_container.sh python eval_plots.py     # eval_results/ + repo-root manifests -> eval_plots/
+# or on the laptop, with the results copied over in step 7:
+python eval_plots.py --results eval_results_hawk --manifests eval_results_hawk/manifests --out eval_plots
+```
+
+Writes the nine PNG figures to `eval_plots/`.
+
+## Clean up (optional)
+
+- Keep `genre_tracks/`, `genre_splits/`, `heldout_clips/`, the `*_latents/` folders, `runs/` and
+  the `eval_gen*/` sets until the project is graded: the evaluation and any retraining need them.
+  The `eval_gen*/` sets are ~44 GB each; delete them once `eval_results/` and `eval_feats/` are no
+  longer needed.
+- `make_latents.slurm` deletes its own temporary clips. If a job was killed, remove any leftover
+  `<genre>_clips_<jobid>/` folder from the repo.
+
+## Not done
+
+- The blind A/B listening test with 10–15 classmates.
+- The ablations (rank 8/32, smaller training sets) — the flags are in step 4.2's "Other settings".
 
 ## Reference
 
@@ -380,6 +432,7 @@ tail -f slurm-<name>-<jobid>.out                       # follow a job's log
 | `eval_gen/<genre>/` | Evaluation set: `base/` + `lora/` WAVs and `manifest.csv` |
 | `eval_feats/<set>/<genre>/` | Per-clip feature `.npz`s (CLAP, AST, spectra, levels) |
 | `eval_results/` | Metric tables from `eval_metrics.py` |
+| `eval_plots/` | PNG figures from `eval_plots.py` |
 | `~/.cache/huggingface/` | Downloaded models and your Hugging Face token |
 
 ### How the container was built

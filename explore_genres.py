@@ -1,7 +1,7 @@
 """Step 1: Download JamendoMaxCaps metadata (small, no audio) and explore genres.
 
 Usage:  python explore_genres.py
-Output: jamendo_metadata.parquet  (one row per track, used by select_tracks.py)
+Output: jamendo_metadata.parquet  (one row per track, used by download_genres.py and prepare_lora_data.py)
 Needs:  pip install huggingface_hub pandas pyarrow
 """
 import collections

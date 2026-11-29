@@ -1,16 +1,50 @@
 # MusicLLM
 
-A genre-specialized **instrumental** music generator, built for CSIT 559 (GenAI) at Montclair State.
-We LoRA fine-tune [Stable Audio 3 Small](https://huggingface.co/stabilityai/stable-audio-3-small-music)
-on rock and hip hop tracks from [JamendoMaxCaps](https://huggingface.co/datasets/amaai-lab/JamendoMaxCaps)
-and compare the fine-tuned model with the original.
+Genre-specialized **instrumental** music generation: four LoRA adapters — one per genre
+(rock, hip hop, classical, house) — fine-tuned with DoRA (rank 16) on
+[Stable Audio 3 Small](https://huggingface.co/stabilityai/stable-audio-3-small-music) and compared
+with the base model. Trained on [JamendoMaxCaps](https://huggingface.co/datasets/amaai-lab/JamendoMaxCaps)
+tracks; final project for **CSIT 559 (GenAI)**, Montclair State University, by Ron Arevalo and
+Tyler Hill, November 2026.
+
+Powered by Stability AI
+
+## Contents
+
+| Path | What it is |
+|---|---|
+| `explore_genres.py` | Dataset metadata → `jamendo_metadata.parquet` |
+| `download_genres.py`, `download_genres.slurm` | Balanced per-genre MP3 downloads → `genre_tracks/` (Hawk) |
+| `split_holdout.py` | Train/held-out artist split → `genre_splits/` |
+| `prepare_lora_data.py`, `make_latents.slurm` | 30 s captioned clips → SAME-S latents (Hawk GPU) |
+| `train_lora.slurm` | LoRA training → `runs/<genre>/` (Hawk GPU) |
+| `checkpoints/` | The four trained adapters (`rock.ckpt` … `house.ckpt`, 43 MB each) |
+| `compare_lora.py` | Same-prompt base/LoRA pairs → `lora_comparison/` |
+| `lora_comparison_hawk/` | The 24 pre-rendered pairs + `prompts.txt` |
+| `generate_eval.py`, `generate_eval.slurm` | Eval-set generation → `eval_gen*/` (Hawk GPU) |
+| `eval_features.py`, `eval_features.slurm` | Per-clip features → `eval_feats/` (Hawk GPU) |
+| `eval_metrics.py` | Metrics → `eval_results/` |
+| `eval_results_hawk/` | The results tables + `manifests/` (tracked copy from Hawk) |
+| `eval_plots.py`, `eval_plots/` | The nine result figures (PNG) |
+| `website/` | Flask web demo |
+| `stable-audio-3/` | Stable Audio 3 code (git submodule, commit `77e0398`) |
+| `hawk_container.sh` | Runs a command inside the Hawk container |
+| `HAWK_TRAINING_PLAN.md` | Step-by-step of the Hawk run |
+| `genres.txt` | `explore_genres.py` printout |
+| `requirements.txt`, `NOTICE`, `STABILITY_AI_COMMUNITY_LICENSE.md` | Dependencies and licenses |
+| `MusicLLM Genre LoRAs for Stable Audio 3.pptx` | The slides (in the submission zip: next to `code/`) |
+| `AGENTS.md` | Working notes for AI agents (repo only, not in the submission zip) |
+
+`checkpoints/` (the four LoRA `.ckpt` files, 43 MB each) and the 24 WAVs in
+`lora_comparison_hawk/` are in the submission zip but git-ignored. `jamendo_metadata.parquet`,
+`genre_tracks/` and the other large intermediates are not included;
+`explore_genres.py` and the `.slurm` scripts regenerate them (see
+[Reproducing the experiment](#reproducing-the-experiment-hawk)).
 
 ## Pipeline
 
 ```text
 explore_genres.py ──> jamendo_metadata.parquet  (tags for every track, no audio)
-  ├─ select_tracks.py ──> selected_ids.txt ─┬─ download_sample.py         (Mac: a few MP3s)
-  │                                         └─ extract_audio.py + .slurm  (cluster: every shard)
   └─ download_genres.py + .slurm ──> genre_tracks/<genre>/*.mp3           (cluster: N per genre)
 
 split_holdout.py ──> genre_splits/<genre>/    (train/heldout symlinks; whole artists held out)
@@ -27,47 +61,34 @@ website/website.py ──> http://127.0.0.1:8000  (web demo: base vs LoRA, same 
 hawk_container.sh ──> runs Stable Audio steps in the Hawk container
 ```
 
-| Script | Purpose | Runs on |
-|---|---|---|
-| `explore_genres.py` | Download the dataset metadata and print genre counts | Mac or cluster |
-| `select_tracks.py` | List the track IDs for one or more genres | Mac |
-| `download_sample.py` | Stream a few MP3s for local tests | Mac |
-| `download_genres.py` + `.slurm` | Download a balanced number of tracks per genre | Cluster |
-| `extract_audio.py` + `.slurm` | Extract every selected track, one shard at a time | Cluster |
-| `split_holdout.py` | Split each genre's MP3s into train/held-out artist links | Mac or cluster |
-| `prepare_lora_data.py` | Cut MP3s into captioned 30 s training clips | Mac or cluster |
-| `make_latents.slurm` | Cut training clips and pre-encode latents on a Hawk GPU | Hawk GPU |
-| `train_lora.slurm` | LoRA training on `<genre>_latents/` → `runs/<genre>/` | Hawk GPU |
-| `hawk_container.sh` | Run a command inside the Ubuntu container on Hawk | Hawk |
-| `compare_lora.py` | Generate the same prompts with the LoRA off and on | Cluster GPU |
-| `generate_eval.py` + `.slurm` | Generate LoRA off/on clips for every held-out clip | Hawk GPU |
-| `eval_features.py` + `.slurm` | Extract CLAP/AST/spectrum features per held-out and generated clip | Hawk GPU |
-| `eval_metrics.py` | Compute KAD/FAD, CLAP score and genre-tag metrics from the features | Hawk CPU |
-| `eval_plots.py` | Plot `eval_results/` + manifests as PNG figures | Mac or cluster |
-| `stable_audio_test.py` | One-off text-to-music test | Mac |
-| `website/website.py` | Web demo: prompt in, WAV out; base model and LoRA side by side | Mac or cluster GPU |
-
 ## Setup
 
-### Local (macOS)
+### Local (macOS or Linux)
 
 Use Python 3.10 (pinned in `stable-audio-3/.python-version`).
 
 ```bash
-git submodule update --init --recursive        # fetches stable-audio-3/
-python3.10 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ./stable-audio-3      # Stable Audio 3 (+ torch, soundfile, huggingface_hub)
-python -m pip install datasets pandas pyarrow  # used by the data scripts
+git clone --recurse-submodules https://github.com/rarevalo13/MusicLLM.git && cd MusicLLM   # skip in the zip: stable-audio-3/ is included
+python3.10 -m venv .venv && source .venv/bin/activate
+python -m pip install -r requirements.txt
 hf auth login
 ```
 
-If the environment in `stable-audio-3/.venv310-clean` already exists, activate it instead:
-`source stable-audio-3/.venv310-clean/bin/activate`.
+`requirements.txt` installs Stable Audio 3 from the `stable-audio-3/` folder (it isn't on PyPI)
+plus pandas, pyarrow, matplotlib, wandb and flask. If `stable-audio-3/` is empty — e.g. the
+folder was copied without git — fetch it at the pinned commit:
+
+```bash
+git clone https://github.com/Stability-AI/stable-audio-3 stable-audio-3
+git -C stable-audio-3 checkout 77e0398c26f7d22d801ec1bb036307e8b231f741
+```
 
 `stabilityai/stable-audio-3-small-music` is gated: accept its terms on Hugging Face with the account
 you logged in with (approval is automatic). The base model `stable-audio-3-small-music-base`, the
 SAME-S autoencoder and the dataset are not gated.
+
+Generation runs on Apple Silicon (MPS) or an NVIDIA GPU (CUDA); training the LoRAs needs an NVIDIA
+GPU.
 
 ### Cluster (Hawk)
 
@@ -80,27 +101,130 @@ scratch isn't scripted (see "How the container was built" in `HAWK_TRAINING_PLAN
 also the step-by-step for the whole training run.
 
 ```bash
-git clone --recurse-submodules git@github.com:rarevalo13/MusicLLM.git && cd MusicLLM
+git clone --recurse-submodules https://github.com/rarevalo13/MusicLLM.git && cd MusicLLM
 ./hawk_container.sh hf auth login       # accept the gated small-music license on HF first
 ```
 
 - Partitions are already set in the `.slurm` files: CPU `day-long`, GPU `gpu-day-long`.
   `short`/`gpu-short` are the 2 h partitions for smoke tests, e.g. the training smoke test in
-  `HAWK_TRAINING_PLAN.md` step 1.
-- `jamendo_metadata.parquet` and `sample_tracks/` are ignored by git, so copy them to the cluster
-  yourself.
+  `HAWK_TRAINING_PLAN.md` step 4.1.
+- `jamendo_metadata.parquet` is ignored by git, so run `explore_genres.py` on the cluster or copy
+  the file over.
 
-## Quick start (local)
+## Demo (web app)
+
+`website/` is a small Flask app: type a prompt, pick a genre LoRA (or the base model), listen and
+save the WAV. With a LoRA selected, "Also generate with the base model (same seed)" makes the same
+track with the LoRA off, so the two can be compared side by side.
 
 ```bash
-python stable_audio_test.py                               # generate 30 s of music -> neo_soul.wav
-python explore_genres.py                                  # ~6 GB of metadata -> jamendo_metadata.parquet
-python select_tracks.py --genres rock                     # -> selected_ids.txt
-python download_sample.py --n 30 --ids selected_ids.txt   # -> sample_tracks/*.mp3
-python prepare_lora_data.py --audio sample_tracks --out rock_lora_data
+python website/website.py \
+    --lora rock=checkpoints/rock.ckpt --lora hiphop=checkpoints/hiphop.ckpt \
+    --lora classical=checkpoints/classical.ckpt --lora house=checkpoints/house.ckpt
 ```
 
-Then train on the cluster (see [Training](#training-with-stable-audio-3scriptstrain_lorapy)).
+then open http://127.0.0.1:8000. Alternatively, copy the `.ckpt` files into `website/models/` and
+run `python website/website.py` with no `--lora`: it loads every `.ckpt` there, named after the
+file.
+
+- Write the prompt in the training-caption style: genre, influences, instruments, mood, tempo —
+  e.g. `Instrumental classical with film score influences, featuring orchestra, strings, epic,
+  cinematic mood, medium tempo`. Pick a genre LoRA and tick "Also generate with the base model
+  (same seed)" to hear both.
+- The seed used is shown under each track; type it into the Seed box to replay the same track.
+- A prompt the LoRAs handle well: the classical one above. One they struggle with:
+  `Instrumental rock with indie influences, featuring electric guitar, melancholic mood, medium tempo`.
+- Backup without generating anything: the 24 pre-rendered base/LoRA pairs are in `lora_comparison_hawk/<genre>/`
+  (`promptN_base.wav` / `promptN_lora.wav`); the prompts and seeds are in
+  `lora_comparison_hawk/prompts.txt`.
+- Defaults are what `small-music` is tuned for: 8 steps, CFG scale 1, up to 120 s. The first run
+  downloads the model weights (the `small-music` repo is gated: `hf auth login`).
+
+## Reproducing the experiment (Hawk)
+
+From the repo root on Hawk (`~/MusicLLM`), the whole run is:
+
+```bash
+./hawk_container.sh python explore_genres.py                        # metadata -> jamendo_metadata.parquet (~6 GB of JSONL)
+sbatch download_genres.slurm                                        # rock + hip hop, 3,300 each -> genre_tracks/
+sbatch download_genres.slurm --genres rock hiphop classical house   # adds classical + house
+./hawk_container.sh python split_holdout.py --tracks genre_tracks --per-genre 300
+for g in rock hiphop classical house; do sbatch make_latents.slurm $g; done
+for g in rock hiphop classical house; do sbatch train_lora.slurm $g; done   # -> runs/<genre>/epoch=2-step=6000.ckpt
+for g in rock hiphop classical house; do
+    srun -p gpu-short --gres=gpu:1 -c 4 --mem=16G -t 30 ./hawk_container.sh python compare_lora.py \
+        --genre $g --lora runs/$g/epoch=2-step=6000.ckpt --out lora_comparison/$g
+done
+for g in rock hiphop classical house; do
+    sbatch generate_eval.slurm $g                                    # eval_gen: small-music, 8 steps (the deployed setting)
+    for s in 4 16 32 50; do sbatch generate_eval.slurm $g --steps $s --out eval_gen_steps$s; done
+    sbatch generate_eval.slurm $g --model small-music-base --steps 50 --cfg-scale 7 --out eval_gen_base50
+done
+for g in rock hiphop classical house; do sbatch eval_features.slurm $g; done
+srun -p short -c 4 --mem=16G -t 60 ./hawk_container.sh python eval_metrics.py   # -> eval_results/
+./hawk_container.sh python eval_plots.py                                        # -> eval_plots/
+```
+
+`HAWK_TRAINING_PLAN.md` has the expected outputs and timings for every step. The generation
+settings above are the ones recorded in the shipped manifests (`eval_results_hawk/manifests/`):
+steps 4/8/16/32/50 on `small-music` with CFG 1.0, and `eval_gen_base50` = `small-music-base` at
+50 steps with CFG 7.0.
+
+## Results
+
+All numbers are from the November 20 evaluation run on Hawk (`eval_results_hawk/`): one base and
+one LoRA clip per held-out clip — 4,448 matched pairs across the four genres.
+
+**Distribution distance** — KAD ×100 on CLAP embeddings, `small-music` at 8 steps; lower is closer
+to real music (source: `eval_results_hawk/distribution.csv`):
+
+| Genre | Real vs real (floor) | Base | LoRA | Gap closed, CLAP | Gap closed, AST |
+|---|---|---|---|---|---|
+| Rock | 2.5 | 32.8 | 29.8 | +10% | +41% |
+| Hip hop | 1.7 | 41.0 | 43.8 | −7% | −41% |
+| Classical | 2.0 | 36.0 | 35.9 | 0% | −5% |
+| House | 0.6 | 45.9 | 41.7 | +9% | +20% |
+
+`gap_closed = (base − LoRA)/(base − real)`. The classical changes aren't significant; the rock,
+house and hip hop changes are, at 95% confidence (1,000 bootstrap resamples over tracks).
+
+**Clipping:** share of LoRA clips with >1% of samples clipped, at 4 / 8 / 16 steps: rock
+0.5% / 11% / 51%, hip hop 0.7% / 17% / 76%, house 1.3% / 20% / 80%, classical 0% / 0.3% / 6.5%.
+The base model clips 0.3% or less in every genre at 8 steps. The LoRA also adds 3–5 dB below
+100 Hz in rock, hip hop and house.
+
+**Speed** — mean seconds per 30 s clip on an A100, base / LoRA:
+
+| Steps | Base | LoRA |
+|---|---|---|
+| 4 | 0.32 | 0.52 |
+| 8 (default) | 0.58 | 0.97 |
+| 16 | 1.10 | 1.85 |
+| 32 | 2.10 | 3.65 |
+| 50 | 3.20 | 5.50 |
+
+Peak GPU memory: 2.1 GB for a 30 s clip with a LoRA loaded.
+
+**Listening:** the 12 same-seed pairs in `lora_comparison_hawk/` were rated informally — base
+preferred 5, LoRA 1, no clear winner 6. Not blind; the team's notes are in "Musical output
+notes.pdf", next to the slides in the submission.
+
+**Limitations:** LoRA audio is louder and clips; CLAP-based metrics may favour the base model
+(Stable Audio 3's post-training used a CLAP loss); captions are built from noisy free-form tags;
+one LoRA configuration, no ablations; the listening test was informal; the data's non-commercial
+licenses mean research use only.
+
+**Figures** (`eval_plots/`, made by `eval_plots.py` from `eval_results_hawk/`):
+
+- `1_kad_8steps.png` — KAD bars at the deployed 8 steps, CLAP and AST embeddings
+- `2_kad_vs_steps.png` — KAD vs steps per genre and embedding, with the real floor and the
+  base-checkpoint run
+- `3_clipping_vs_steps.png` — share of clips with >1% of samples clipped
+- `4_speed_vs_steps.png` — median seconds per 30 s clip, pooled over genres
+- `5_per_clip_metrics.png` — AST P(target genre), CLAP zero-shot P(target genre), CLAP score
+- `6_spectrum.png` — long-term average spectra
+- `7_confusion_ast.png`, `7b_confusion_clap.png` — 4-genre confusion matrices, row-normalised to %
+- `8_cross_genre_kad.png` — KAD of each genre's clips vs every reference genre
 
 ## Script reference
 
@@ -118,45 +242,6 @@ Downloads the dataset's metadata (no audio) and summarizes it. No options.
 ```bash
 python explore_genres.py > genres.txt     # genres.txt in this repo is that printout
 ```
-
-### `select_tracks.py`
-
-Lists the track IDs for one or more genres. Reads `jamendo_metadata.parquet` from the current folder.
-
-- Keeps instrumental tracks tagged with any of `--genres` (case-insensitive) that last between
-  `--min-sec` and `--max-sec`.
-- Writes `selected_ids.txt` (one ID per line) and `selected_metadata.csv`, replacing earlier ones,
-  and prints the track count, total hours and license mix.
-
-```bash
-python select_tracks.py --genres rock                          # 27,289 tracks (the current selected_ids.txt)
-python select_tracks.py --genres hiphop --min-sec 60 --limit 500
-```
-
-Options: `--genres` (required), `--min-sec` (30), `--max-sec` (600), `--limit` (random sample of
-this size, seed 0).
-
-### `download_sample.py`
-
-Streams the dataset and saves the first `--n` matching tracks as MP3s without downloading whole
-shards to disk. Use it for small local samples.
-
-- With `--ids`, only tracks listed in that file are saved. Tracks arrive in dataset order, so a
-  rare genre takes longer to find.
-- MP3s already in `--out` count toward `--n` and are never rewritten. The stream position is saved
-  in `<out>/stream_state.pkl`, so the next run continues where the last one stopped.
-- `save_state()` writes `stream_state.pkl` after every saved track and every 500 rows scanned.
-  `write_ids()` writes all saved IDs to `<out>/downloaded_ids.txt`.
-
-```bash
-python download_sample.py --n 30 --ids selected_ids.txt   # 30 rock tracks -> sample_tracks/
-python download_sample.py --n 40 --ids selected_ids.txt   # adds 10 more, resuming the stream
-python download_sample.py --n 5 --out any_tracks          # first 5 tracks of any genre
-```
-
-Options: `--n` (100), `--ids` (none: any track), `--out` (`sample_tracks`), `--restart` (scan from
-the first row again; existing files are still skipped). Use a new `--out` or `--restart` when you
-change `--ids`, because the saved position belongs to the old filter.
 
 ### `download_genres.py` + `download_genres.slurm`
 
@@ -180,7 +265,8 @@ because it downloads whole shards (about 0.47 GB each).
 ```bash
 python download_genres.py --genres rock hiphop --per-genre 2 --out genre_tracks_test   # local test, a few shards
 sbatch download_genres.slurm --per-genre 10 --out genre_tracks_smoke                   # cluster smoke test
-sbatch download_genres.slurm                                                           # full run: rock + hiphop, 3,300 each
+sbatch download_genres.slurm                                                           # rock + hiphop, 3,300 each
+sbatch download_genres.slurm --genres rock hiphop classical house                      # adds classical + house
 ```
 
 Options: `--genres` (required), `--per-genre` (1500), `--out` (`genre_tracks`), `--meta`
@@ -190,32 +276,9 @@ cap), `--seed` (0), `--workers` (4), `--scratch` (`$TMPDIR` or `/tmp`).
 The `.slurm` job (8 CPUs, 16 GB, 24 h, partition `day-long`) runs `--genres rock hiphop
 --per-genre 3300 --out genre_tracks` with one worker per CPU and `$TMPDIR` as scratch. Arguments
 after the script name override those defaults. If the job fails or times out, submit the same
-command again. The log is `slurm-download-genres-<jobid>.out`. Rough estimate for the full run:
-~640–700 shards (~300–330 GB) pass through scratch and about 17 GB of MP3s are kept.
-
-### `extract_audio.py` + `extract_audio.slurm`
-
-Extracts the tracks listed in an ID file (default `selected_ids.txt`), one shard per call. Covering
-a whole selection means reading all 2,272 shards (about 1 TB), so do that on the cluster.
-
-- `--list` prints the number of shards.
-- `--shard-index i` downloads shard `i` (in file name order) to `<scratch>/jmc_shard_<i>`, writes
-  `<out>/<id>.mp3` for every listed ID it contains, then deletes the shard. Re-running a shard
-  rewrites the same files, so retries are safe.
-
-```bash
-python extract_audio.py --list                              # 2272
-python extract_audio.py --shard-index 0 --out audio_subset  # one shard, ~0.5 GB download
-sbatch --array=0-567%20 extract_audio.slurm --out /persistent/path/audio_subset
-```
-
-Options: `--list`, `--shard-index`, `--ids` (`selected_ids.txt`), `--out` (`audio_subset`),
-`--scratch` (`$TMPDIR` or `/tmp`).
-
-The `.slurm` job array gives each task 4 shards (`PER_TASK`) because SLURM arrays are often capped
-at 1,001 tasks: `--array=0-567` covers all 2,272 shards and `%20` runs at most 20 tasks at once.
-Arguments after the script name go to `extract_audio.py`. Retry failed tasks with
-`sbatch --array=<task ids> extract_audio.slurm <same arguments>`.
+command again. The log is `slurm-download-genres-<jobid>.out`. The actual rock + hip hop run
+scanned 733 of the 2,272 shards — 344.4 GB through scratch in 52 min 50 s — and kept 16 GB of
+MP3s (3,300 rock + 3,300 hip hop).
 
 ### `prepare_lora_data.py`
 
@@ -236,7 +299,7 @@ Turns a folder of `<id>.mp3` files into the training format of `train_lora.py`: 
   "fast" or "very fast".
 
 ```bash
-python prepare_lora_data.py --audio sample_tracks --out rock_lora_data       # 29 tracks -> up to 116 clips
+python prepare_lora_data.py --audio genre_splits/rock/train --genre-tag rock --out rock_clips   # what make_latents.slurm runs
 python prepare_lora_data.py --audio genre_tracks/hiphop --genre-tag hiphop   # "Instrumental hip hop" -> hiphop_lora_data/
 ```
 
@@ -318,7 +381,11 @@ On Hawk, from the repo root (one job per genre; the `.slurm` picks
 
 ```bash
 sbatch -p gpu-short -t 20 generate_eval.slurm rock --limit 4 --out eval_gen_smoke   # smoke test
-sbatch generate_eval.slurm rock     # then one per genre: hiphop classical house
+for g in rock hiphop classical house; do
+    sbatch generate_eval.slurm $g                                    # eval_gen: small-music, 8 steps
+    for s in 4 16 32 50; do sbatch generate_eval.slurm $g --steps $s --out eval_gen_steps$s; done
+    sbatch generate_eval.slurm $g --model small-music-base --steps 50 --cfg-scale 7 --out eval_gen_base50
+done
 ```
 
 Options: `--genre` (required), `--lora` (required), `--heldout` (`heldout_clips`),
@@ -385,7 +452,8 @@ srun -p short -c 4 --mem=16G -t 60 ./hawk_container.sh python eval_metrics.py
 
 It prints a KAD table (real = floor, LoRA − base delta, gap closed) and the paired-metric deltas
 with p-values. Copy the results to the Mac to inspect them:
-`scp -r hawk:MusicLLM/eval_results ./eval_results_hawk`.
+`scp -r hawk:MusicLLM/eval_results ./eval_results_hawk` — the tracked copy in this repo also
+includes `manifests/`, which `eval_plots.py` needs.
 
 Options: `--genres`, `--sets`, `--reference` (`heldout_clips`), `--feats` (`eval_feats`),
 `--splits` (`genre_splits`), `--out` (`eval_results`), `--boot` (1000), `--perm` (10000),
@@ -397,13 +465,13 @@ Plots the frozen `eval_results/` tables as PNGs for the slides — it recomputes
 number comes from the CSVs/NPZ (the only derived values are the plotted percentages, medians and
 row-normalised confusion cells). It also reads the `<set>/<genre>/manifest.csv` files for the
 generation-speed figure: `--manifests` is the folder holding them (`.` = repo root on Hawk;
-`eval_results_hawk/manifests` locally after copying them over).
+`eval_results_hawk/manifests` locally — already in the repo as
+`eval_results_hawk/manifests/<set>/<genre>/manifest.csv`).
 
-Local, with the results copied from Hawk:
+Local, in the venv from Setup:
 
 ```bash
-stable-audio-3/.venv310-clean/bin/python eval_plots.py \
-    --results eval_results_hawk --manifests eval_results_hawk/manifests --out eval_plots
+python eval_plots.py --results eval_results_hawk --manifests eval_results_hawk/manifests --out eval_plots
 ```
 
 On Hawk, from the repo root (matplotlib 3.10.8 is already in the container env):
@@ -422,40 +490,30 @@ row-normalised to %), `8_cross_genre_kad` (KAD of each genre's clips vs every re
 
 Options: `--results` (`eval_results`), `--manifests` (`.`), `--out` (`eval_plots`).
 
-### `stable_audio_test.py`
-
-Generates 30 s with `small-music` from the prompt written in the script and saves `neo_soul.wav`.
-Edit the prompt and file name in the script.
-
-```bash
-python stable_audio_test.py
-```
-
-The first run downloads the model weights. Warnings that Flash Attention is disabled are harmless.
-With `small-music`, keep `cfg_scale` at 1: other values change the output and slow generation down,
-even though the upstream docs say it has no effect. Raising `steps` above the default 8 doesn't
-necessarily help (the script uses 50 steps and CFG 5). Without a script:
-`stable-audio --model small-music -p "lo-fi hip hop beat, 90 BPM" --duration 30 -o beat.wav`.
-
 ### Web demo (`website/`)
 
 A local page for the demo: type a prompt, pick the base model or a genre LoRA, listen and save the
 WAV. With a LoRA selected, "Also generate with the base model" makes the same track (same seed and
 settings) with the LoRA off, so the two can be compared side by side.
 
-Mac, in the Stable Audio 3 environment:
+Mac or Linux, in the venv from Setup (`requirements.txt` already includes flask):
 
 ```bash
-source stable-audio-3/.venv310-clean/bin/activate
-pip install -r website/REQUIREMENTS.txt
-python website/website.py                                   # open http://127.0.0.1:8000
-python website/website.py --lora rock=path/to/rock.ckpt --lora hiphop=path/to/hiphop.ckpt
+python website/website.py \
+    --lora rock=checkpoints/rock.ckpt --lora hiphop=checkpoints/hiphop.ckpt \
+    --lora classical=checkpoints/classical.ckpt --lora house=checkpoints/house.ckpt
 ```
 
-Cluster GPU node, inside `stable-audio-3/`:
+With no `--lora`, the app loads every `.ckpt` in `website/models/` instead, named after the file
+(create the folder and copy the checkpoints there to use it).
+
+To add the demo to an existing Stable Audio 3 environment instead, install
+`website/REQUIREMENTS.txt`.
+
+Any CUDA machine with uv (not Hawk, which needs the container), inside `stable-audio-3/`:
 
 ```bash
-uv run --with flask==3.1.3 python ../website/website.py --lora rock=lora_rock_test/<checkpoint>.ckpt
+uv run --with flask==3.1.3 python ../website/website.py --lora rock=../checkpoints/rock.ckpt
 ```
 
 Then forward the port from your laptop over SSH, for example `ssh -L 8000:127.0.0.1:8000 <gpu-node>`
@@ -474,31 +532,36 @@ the Seed box to generate the same track again.
 |---|---|---|
 | `jamendo_metadata.parquet` | Output of `explore_genres.py` | yes |
 | `genres.txt` | Printout of `explore_genres.py` | no |
-| `selected_ids.txt`, `selected_metadata.csv` | `select_tracks.py --genres rock` (27,289 tracks) | no |
-| `sample_tracks/` | 29 rock MP3s from `download_sample.py` | yes |
-| `genre_tracks*/`, `*_tracks/`, `audio_subset/` | Downloaded MP3s | yes |
+| `genre_tracks/` | Downloaded MP3s from `download_genres.py` | yes |
 | `*_lora_data/` | Training clips from `prepare_lora_data.py` | yes |
 | `genre_splits/` | `split_holdout.py` train/heldout links + CSVs | yes |
 | `heldout_clips/`, `*_latents/` | Held-out WAV clips; pre-encoded latents | yes |
 | `runs/` | LoRA checkpoints from `train_lora.slurm` | yes |
+| `checkpoints/` | The four final LoRA `.ckpt` files | yes — in the submission zip |
 | `containers/` | Singularity image for Hawk (`ubuntu-22.04`) | yes |
 | `lora_comparison/`, `eval_gen*/`, `*.wav` | Generated audio | yes |
+| `lora_comparison_hawk/` | 24 pre-rendered base/LoRA pairs; `prompts.txt` tracked, WAVs ignored | WAVs — in the submission zip |
 | `eval_feats/` | `eval_features.py` feature `.npz`s | yes |
-| `eval_results/` | `eval_metrics.py` metric tables | no |
+| `eval_results_hawk/` | `eval_metrics.py` tables copied from Hawk's `eval_results/`, incl. `manifests/` | no |
 | `eval_plots/` | `eval_plots.py` PNG figures | no |
 | `slurm-*.out` | SLURM job logs | yes |
 | `stable-audio-3/` | Stable Audio 3 code | git submodule |
 
-`stable-audio-3/` is a separate repository pinned to a specific commit. Clone this project with
-`git clone --recurse-submodules`, or run `git submodule update --init --recursive` in an existing
-clone.
+`stable-audio-3/` is a separate repository pinned to a specific commit (`77e0398`). Clone this
+project with `git clone --recurse-submodules`, or run `git submodule update --init --recursive`
+in an existing clone.
 
 ## Dataset and licenses
 
 - JamendoMaxCaps has about 362k instrumental tracks in 2,272 parquet shards (about 1 TB), with
   metadata in JSONL files. A track's ID is its MP3 file name.
 - Each track has its own Creative Commons license, many of them non-commercial, so use the data for
-  coursework and research only and cite the dataset. `selected_metadata.csv` and `manifest.csv`
-  record each track's license.
+  coursework and research only and cite the dataset. `genre_tracks/manifest.csv` and
+  `genre_splits/<genre>/*.csv` record each track's license.
 - Don't download the full dataset to a laptop.
-- Stable Audio 3 is released under the [Stability AI Community License](https://stability.ai/license).
+- Stable Audio 3 Small is released under the [Stability AI Community License](https://stability.ai/license);
+  the full text is in `STABILITY_AI_COMMUNITY_LICENSE.md` and the attribution in `NOTICE`. The four
+  LoRA checkpoints in `checkpoints/` are Derivative Works under that license.
+- The T5-Gemma text encoder the model downloads from Hugging Face is under the Gemma Terms of Use
+  (ai.google.dev/gemma/terms); the adapters contain none of its weights.
+- `stable-audio-3/` code is MIT (see its `LICENSE`).

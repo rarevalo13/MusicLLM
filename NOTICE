@@ -1,0 +1,22 @@
+This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved
+
+Powered by Stability AI
+
+The attribution above applies to Stable Audio 3 Small (stabilityai/stable-audio-3-small-music and
+stabilityai/stable-audio-3-small-music-base) and to the four LoRA adapters in checkpoints/ (rock,
+hiphop, classical, house), which are Derivative Works of it. The full license is in
+STABILITY_AI_COMMUNITY_LICENSE.md.
+
+Changes we made: the MusicLLM project (CSIT 559, Montclair State University; Ron Arevalo and Tyler
+Hill) fine-tuned stable-audio-3-small-music-base with one DoRA adapter (row-wise LoRA, rank 16) per
+genre, trained on JamendoMaxCaps tracks. Loaded into stable-audio-3-small-music at strength 1, an
+adapter modifies the model's diffusion transformer and steers the generated audio toward its genre;
+at strength 0 the model is unchanged. The checkpoints hold only the adapter weights: the original
+Stability AI model weights are not included here and are downloaded from Hugging Face.
+
+The T5-Gemma text encoder that the model downloads from Hugging Face is provided under and subject to
+the Gemma Terms of Use found at ai.google.dev/gemma/terms. The adapters contain none of its weights.
+
+The training data (JamendoMaxCaps, amaai-lab) carries per-track Creative Commons licenses, many of
+them non-commercial, so the adapters and the audio generated with them are for research and
+coursework only.

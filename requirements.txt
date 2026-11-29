@@ -1,0 +1,11 @@
+# MusicLLM dependencies, Python 3.10 (stable-audio-3/.python-version).
+# Install from this folder: python -m pip install -r requirements.txt
+# Stable Audio 3 is not on PyPI: it installs from the stable-audio-3/ folder (pinned commit 77e0398)
+# and brings torch 2.7.1, torchaudio, transformers, huggingface_hub, numpy and soundfile.
+# Its [lora] extra (pytorch_lightning) is only needed for training.
+-e ./stable-audio-3[lora]
+pandas==2.3.3        # data scripts: metadata tables
+pyarrow==25.0.1      # data scripts: parquet shards and metadata
+matplotlib==3.10.8   # eval_plots.py; also imported by stable-audio-3 training
+wandb==0.31.0        # imported by stable-audio-3 training (train_lora.py)
+flask==3.1.3         # web demo (website/)

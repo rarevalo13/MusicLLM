@@ -9,7 +9,8 @@ existing files are never rewritten.
 
 Usage:
   python download_genres.py --genres rock hiphop --per-genre 10 --out genre_tracks_smoke   # smoke test
-  python download_genres.py --genres rock hiphop --per-genre 1500 --out genre_tracks       # full run
+  python download_genres.py --genres rock hiphop --per-genre 3300                          # first run
+  python download_genres.py --genres rock hiphop classical house --per-genre 3300          # adds classical + house
 
 Needs: pip install huggingface_hub pandas pyarrow
 """

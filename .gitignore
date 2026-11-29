@@ -6,16 +6,11 @@ __pycache__/
 .env
 .env.*
 jamendo_metadata.parquet
-sample_tracks/
 *_tracks/
 genre_tracks*/
 *_lora_data/
-*_lora_smoke/
-*_lora_smoke.tar.gz
-audio_subset/
 lora_comparison/
 slurm-*.out
-selected_metadata.csv
 *.mp3
 *.parquet
 *.ckpt
@@ -27,6 +22,7 @@ genre_splits/
 heldout_clips/
 runs/
 eval_gen*/
+!eval_results_hawk/manifests/eval_gen*/
 eval_feats/
 *_clips_*/
 .vscode/

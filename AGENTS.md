@@ -35,24 +35,23 @@ foundation model locally.
 | File | Purpose | Runs on |
 |---|---|---|
 | `explore_genres.py` | Downloads JamendoMaxCaps metadata only; prints genre/instrument/license counts; writes `jamendo_metadata.parquet` | Mac or cluster |
-| `select_tracks.py` | `--genres X Y` → `selected_ids.txt` + `selected_metadata.csv` (instrumental, duration-filtered) | Mac |
-| `download_sample.py` | Streams dataset, saves first N matching tracks (`--ids`); skips existing files; resumes via `<out>/stream_state.pkl` (`--restart` rescans from row 0) | Mac (small N) |
+| `genres.txt` | Printout of `explore_genres.py` | — |
 | `download_genres.py` | Balanced per-genre quotas (`--genres rock hiphop --per-genre 1500`) into `out/<genre>/`; skips tracks tagged with multiple requested genres; 60–600 s; `--max-per-artist 20`; walks shards in seeded random order; resumable via `manifest.csv` + `done_shards.txt` | Cluster |
 | `download_genres.slurm` | Batch job wrapper for `download_genres.py` (rock + hiphop, 3,300 each; partition `day-long`; activates conda env `musicllm`, override with `CONDA_ENV`); extra args override its defaults; resubmit to resume | Cluster CPU nodes |
-| `extract_audio.py` + `.slurm` | Full-scale extraction of `selected_ids.txt`: job array, 4 shards per task (2,272 shards → `--array=0-567`) | Cluster CPU nodes |
 | `prepare_lora_data.py` | Cuts MP3s into 30 s stereo 44.1 kHz WAV chunks + matching `.txt` captions from Jamendo tags (`--genre-tag` also sets the default `--label` and `--out`; `--max-chunks`) | Mac or cluster |
 | `split_holdout.py` | Holds out whole artists per genre (`--per-genre 300`, seeded) before clips are cut: `genre_splits/<genre>/{train,heldout}/` = relative symlinks into `genre_tracks/` + `train.csv`/`heldout.csv`. Never moves MP3s (`download_genres.py` drops manifest rows with missing MP3s and refills quotas); re-runs keep the held-out artists | Cluster (login node) |
 | `make_latents.slurm` | GPU job per genre: cuts `genre_splits/<genre>/train` to node-local scratch and the held-out tracks to `heldout_clips/<genre>/` (WAV), pre-encodes with `same-s` (`--sample_size 1327104`) into `<genre>_latents/`, checks clip/latent counts; refuses a non-empty `<genre>_latents/` | Cluster GPU |
 | `train_lora.slurm` | GPU job per genre: `train_lora.py` on `<genre>_latents/` (small-music-base, rank 16, dora-rows, batch 4, 6,000 steps, checkpoint every 1,000) → `runs/<genre>/`; extra args override | Cluster GPU |
 | `hawk_container.sh` | Runs a command in the Ubuntu 22.04 Singularity sandbox (`containers/ubuntu-22.04`) with `stable-audio-3/.venv/bin` first on PATH; binds the NVIDIA driver libraries on GPU nodes | Cluster |
-| `HAWK_TRAINING_PLAN.md` | The user's step-by-step for the full Hawk run, including the Hugging Face setup | — |
+| `HAWK_TRAINING_PLAN.md` | Step-by-step for the full Hawk run: steps 0–8, four genres, incl. the Hugging Face setup | — |
 | `compare_lora.py` | Same prompts with LoRA strength 0 vs 1, same `seed=`, for A/B listening; `--genre rock\|hiphop\|classical\|house` picks the built-in prompts. On Hawk run from the repo root as `./hawk_container.sh python compare_lora.py`; with uv, from `stable-audio-3/` as `../compare_lora.py` | Cluster GPU |
 | `generate_eval.py` + `.slurm` | Main eval set: for every `heldout_clips/<genre>/` clip, one base + one LoRA clip from its caption, same seed → `eval_gen/<genre>/{base,lora}/` + `manifest.csv`; chunk-round order, resumable. On Hawk `sbatch generate_eval.slurm <genre>` | Cluster GPU |
 | `eval_features.py` + `.slurm` | Per-clip eval features for one genre: held-out clips (`real`) + every generated set → CLAP/AST embeddings and scores, AudioSet tag probs, LTAS, level stats → `eval_feats/<set>/<genre>/*.npz`; skips unfinished sets, keeps existing files (`--force` redoes) | Cluster GPU |
 | `eval_metrics.py` | Metrics from `eval_feats/` + `genre_splits/<genre>/heldout.csv`: KAD/FAD with artist-fold real floor, paired CLAP/AST/zero-shot/KL metrics with bootstrap CIs → `eval_results/` | Cluster CPU |
 | `eval_plots.py` | Slide figures (PNG, recomputes nothing) from `eval_results/` + `<set>/<genre>/manifest.csv`: KAD bars and vs steps, clipping, generation speed, per-clip metrics, LTAS, genre confusion, cross-genre KAD → `eval_plots/` | Mac or cluster |
-| `stable_audio_test.py` | One-off text-to-audio test with `small-music` | Mac |
-| `website/website.py` + `static/index.html` | Tyler's Flask web demo on `small-music`: prompt → WAV; `--lora NAME=PATH` (repeatable) adds a base/LoRA selector and same-seed side-by-side compare; seed box; serves `127.0.0.1:8000` (`--host`, `--port`) | Mac or cluster GPU |
+| `website/website.py` + `static/index.html` | Tyler's Flask web demo on `small-music`: prompt → WAV; `--lora NAME=PATH` (repeatable) adds a base/LoRA selector and same-seed side-by-side compare; with no `--lora` it loads every `.ckpt` in `website/models/`; seed box; serves `127.0.0.1:8000` (`--host`, `--port`) | Mac or cluster GPU |
+| `requirements.txt` | Pinned dependencies (`pip install -r requirements.txt`); installs `stable-audio-3/` editable with the `lora` extra | — |
+| `NOTICE`, `STABILITY_AI_COMMUNITY_LICENSE.md` | Stability AI attribution + the Community License text covering the checkpoints (Derivative Works) | — |
 
 **Status (Nov 8):** data scripts smoke-tested locally against the real dataset
 (`download_sample.py` resume/skip; `download_genres.py` on a few shards: quotas, genre
@@ -134,14 +133,29 @@ lowers it toward real. The LoRA lowers the share of energy above 16 kHz somewhat
 reproduce the real clips' MP3 cliff at 16 kHz; CLAP (14 kHz max) and AST (16 kHz input) don't
 see that band anyway. The LoRA adds 3–5 dB below 100 Hz in rock, hip hop and house.
 
+**Nov 29: cleanup for the final submission.** Removed the eight tracked files outside the final
+pipeline (`select_tracks.py`, `selected_ids.txt`, `download_sample.py`, `extract_audio.py` +
+`.slurm`, `lora_training.ipynb`, `lora_genre_workflow.ipynb`, `stable_audio_test.py`) and the local
+smoke-test data (`rock_lora_smoke/`, `hiphop_lora_smoke/`, `rock_lora_smoke.tar.gz`,
+`festival_house.wav`, `selected_metadata.csv`, the empty `jamendo_genre_scripts/`, `__pycache__`,
+`.DS_Store` files). Added `requirements.txt` (pinned deps incl. flask), `NOTICE` and
+`STABILITY_AI_COMMUNITY_LICENSE.md` (a copy of the Stability AI Community License).
+`eval_results_hawk/manifests/` (24 `manifest.csv`, ~12 MB) is now tracked so `eval_plots.py`
+figure 4 works from a fresh clone. The README was rewritten for the submission and
+`HAWK_TRAINING_PLAN.md` renumbered to steps 0–8 for four genres (smoke test = step 4.1). The
+submission zip `../MusicLLM_final_submission.zip`: `MusicLLM/code/` = git archive of HEAD minus
+`AGENTS.md` and the `.pptx`, + `stable-audio-3` at `77e0398` without `optimized/`, +
+`checkpoints/*.ckpt` + the `lora_comparison_hawk` WAVs; `MusicLLM/` top level = the slides `.pptx`
++ "Musical output notes.pdf".
+
 ## Environments
 
 - **Local (macOS, M1 Pro, 16 GB):** the working env is `stable-audio-3/.venv310-clean`
-  (Python 3.10; has `stable_audio_3`, datasets, pandas, pyarrow, soundfile) →
+  (Python 3.10; has `stable_audio_3`, datasets, pandas, pyarrow, soundfile, flask 3.1.3) →
   `source stable-audio-3/.venv310-clean/bin/activate`. There is no root `.venv`.
-  Data-script deps: `pip install -U huggingface_hub datasets pandas pyarrow numpy soundfile`.
+  Fresh setup from the repo root: `pip install -r requirements.txt`.
   Port 5000 is taken by macOS AirPlay Receiver (ControlCenter), so the web demo defaults to
-  8000. Flask isn't in `.venv310-clean` until you run `pip install -r website/REQUIREMENTS.txt`.
+  8000.
 - **Stable Audio 3:** NOT on PyPI. Vendored as the git submodule `stable-audio-3/`
   (`git submodule update --init --recursive`). For training:
   ```bash
@@ -150,9 +164,9 @@ see that band anyway. The LoRA adds 3–5 dB below 100 Hz in rock, hip hop and h
   uv run hf auth login      # accept model licenses on Hugging Face first
   ```
   Run its tools with `uv run python ...` from inside `stable-audio-3/` (not on Hawk: see below).
-- **Google Colab (fallback):** ran the Nov 15 smoke test and was briefly the planned training
+- **Google Colab (fallback):** ran the Nov 15 smoke test (notebooks removed Nov 29) and was briefly the planned training
   environment (with a paid Google Drive) until the Hawk container worked on Nov 17. Colab
-  preinstalls matplotlib and wandb, which `train_lora.py` needs but the project doesn't list.
+  preinstalls matplotlib and wandb, which `train_lora.py` needs (now in `requirements.txt`).
   Downloading on the Mac measured ~27 MB/s from Hugging Face on one stream.
   `pre_encode_dataset.py` uses CUDA or falls back to CPU (no MPS); on the Mac its DataLoader
   workers crash (`name 'Path' is not defined`, then endless retries) and the default
@@ -188,22 +202,25 @@ see that band anyway. The LoRA adds 3–5 dB below 100 Hz in rock, hip hop and h
 ```bash
 # Data
 python explore_genres.py
-python select_tracks.py --genres rock                 # selected_ids.txt = rock selection
-python download_sample.py --n 30 --ids selected_ids.txt --out sample_tracks   # 29 rock tracks already there
-python prepare_lora_data.py --audio sample_tracks --out rock_lora_data       # 30-track smoke-test data
+python prepare_lora_data.py --audio genre_splits/rock/train --genre-tag rock --out rock_clips   # what make_latents.slurm runs
 python prepare_lora_data.py --audio genre_tracks/hiphop --genre-tag hiphop   # "Instrumental hip hop" → hiphop_lora_data/
 
 # Hawk (submit from ~/MusicLLM; full walkthrough in HAWK_TRAINING_PLAN.md)
 ./hawk_container.sh hf auth login                                       # once
 sbatch download_genres.slurm                                            # rock + hiphop, 3,300 each → genre_tracks/
+sbatch download_genres.slurm --genres rock hiphop classical house       # adds classical + house
 ./hawk_container.sh python split_holdout.py --tracks genre_tracks --per-genre 300
-sbatch make_latents.slurm rock; sbatch make_latents.slurm hiphop        # → <genre>_latents/, heldout_clips/<genre>/
-sbatch train_lora.slurm rock; sbatch train_lora.slurm hiphop            # → runs/<genre>/*.ckpt
+for g in rock hiphop classical house; do sbatch make_latents.slurm $g; done   # → <genre>_latents/, heldout_clips/<genre>/
+for g in rock hiphop classical house; do sbatch train_lora.slurm $g; done     # → runs/<genre>/*.ckpt
 srun -p gpu-short --gres=gpu:1 -c 4 --mem=16G -t 30 ./hawk_container.sh python compare_lora.py \
     --genre rock --lora runs/rock/<checkpoint>.ckpt --out lora_comparison/rock
-# Evaluation set (one job per genre, resumable; smoke test first)
+# Evaluation set (one job per genre per set, resumable; smoke test first)
 sbatch -p gpu-short -t 20 generate_eval.slurm rock --limit 4 --out eval_gen_smoke
-sbatch generate_eval.slurm rock    # then hiphop classical house
+for g in rock hiphop classical house; do
+    sbatch generate_eval.slurm $g    # eval_gen: 8 steps
+    for s in 4 16 32 50; do sbatch generate_eval.slurm $g --steps $s --out eval_gen_steps$s; done
+    sbatch generate_eval.slurm $g --model small-music-base --steps 50 --cfg-scale 7 --out eval_gen_base50
+done
 # Evaluation features + metrics (after the generate-eval jobs finish)
 for g in rock hiphop classical house; do sbatch eval_features.slurm $g; done
 srun -p short -c 4 --mem=16G -t 60 ./hawk_container.sh python eval_metrics.py   # → eval_results/
@@ -215,8 +232,8 @@ uv run python scripts/train_lora.py \
     --duration 30 --steps 1000 --save_dir ./lora_rock_test
 uv run python ../compare_lora.py --lora lora_rock_test/<checkpoint>.ckpt
 
-# Web demo (Mac: in .venv310-clean after pip install -r website/REQUIREMENTS.txt)
-python website/website.py --lora rock=path/to/rock.ckpt          # http://127.0.0.1:8000
+# Web demo (Mac: in the .venv from requirements.txt, or .venv310-clean)
+python website/website.py --lora rock=checkpoints/rock.ckpt          # http://127.0.0.1:8000
 # Web demo (CUDA machine with uv, inside stable-audio-3/)
 uv run --with flask==3.1.3 python ../website/website.py --lora rock=lora_rock_test/<checkpoint>.ckpt
 ```
@@ -347,23 +364,21 @@ sf.write("out.wav", audio.detach().cpu().squeeze(0).T.numpy(), 44100)
 
 ## Next steps
 
-`HAWK_TRAINING_PLAN.md` steps 0–6 ran on Nov 18 (see Status). Next:
+Everything in `HAWK_TRAINING_PLAN.md` ran Nov 18–20 and the submission was prepared Nov 29. Open
+items (the slides' next steps):
 
-1. Listen to `lora_comparison/<genre>/`; try both LoRAs in the web demo (its first test with real
-   checkpoints).
-2. Classical + house on Hawk, same steps as the plan: `sbatch download_genres.slurm --genres rock
-   hiphop classical house` → `split_holdout.py` (rock/hip hop keep their split) →
-   `make_latents.slurm` and `train_lora.slurm` per genre → `compare_lora.py --genre classical|house`.
-3. Generate the evaluation set on Hawk (`generate_eval.slurm`, one job per genre), then features +
-   metrics (`eval_features.slurm` per genre, `eval_metrics.py`) and plots; blind A/B test; measure
-   latency and peak VRAM; ablations; finish slides before Thanksgiving.
+- Blind A/B listening test with 10–15 classmates.
+- Ablations: LoRA rank (8/16/32), dataset size.
+- Loudness normalisation + LoRA-strength sweep.
+- The dataset's written captions (`final_caption30sec.jsonl`) as a caption source.
+- A check for generated outputs copying training songs.
 
 ## Open questions to verify
 
 - Peak VRAM for training (batch 4): not recorded by Hawk's SLURM; measure with
   `torch.cuda.max_memory_allocated()` or by sampling `nvidia-smi` during a short run. Generation
   (30 s clip, LoRA loaded): 2.1 GB allocated (Nov 19 smoke test); `nvidia-smi` would show more.
-- Whether all Jamendo MP3s are 44.1 kHz: all 29 in `sample_tracks/` are 44.1 kHz stereo;
+- Whether all Jamendo MP3s are 44.1 kHz: the 29 tracks checked on Oct 29 were 44.1 kHz stereo;
   check `prepare_lora_data.py` skip messages at scale (the trainer resamples on load anyway).
 - JamendoMaxCaps captions: the HF repo has `final_caption30sec.jsonl` (787 MB). Its format hasn't
   been inspected; it might be a better caption source than the tag-built captions.

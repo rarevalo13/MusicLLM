@@ -12,6 +12,7 @@
 # it left off; existing MP3s are never rewritten.
 #
 # Usage:  sbatch download_genres.slurm
+#         sbatch download_genres.slurm --genres rock hiphop classical house   # second run: adds classical + house
 # Smoke:  sbatch download_genres.slurm --per-genre 10 --out genre_tracks_smoke
 # Extra args are appended after the defaults, so they override them.
 # CONDA_ENV overrides the conda env to activate (default: musicllm).
